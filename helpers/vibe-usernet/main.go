@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -43,6 +44,21 @@ func run() error {
 	fd := flag.Int("fd", defaultFD, "connected VZ datagram file descriptor")
 	parentLivenessFD := flag.Int("parent-liveness-fd", defaultParentLivenessFD, "parent liveness file descriptor")
 	guestMAC := flag.String("mac", "", "guest MAC address")
+	forwards := make(map[string]string)
+	flag.Func("forward", "forward TCP from HOST_PORT on loopback to GUEST_PORT", func(value string) error {
+		host, guest, ok := strings.Cut(value, ":")
+		hostPort, hostErr := strconv.ParseUint(host, 10, 16)
+		guestPort, guestErr := strconv.ParseUint(guest, 10, 16)
+		if !ok || hostErr != nil || guestErr != nil || hostPort == 0 || guestPort == 0 {
+			return fmt.Errorf("expected HOST_PORT:GUEST_PORT (1-65535)")
+		}
+		local := fmt.Sprintf("127.0.0.1:%d", hostPort)
+		if _, exists := forwards[local]; exists {
+			return fmt.Errorf("duplicate host port: %d", hostPort)
+		}
+		forwards[local] = fmt.Sprintf("%s:%d", guestIP, guestPort)
+		return nil
+	})
 	flag.Parse()
 
 	if flag.NArg() != 0 {
@@ -77,7 +93,7 @@ func run() error {
 			gatewayIP: gatewayMAC,
 			guestIP:   *guestMAC,
 		},
-		Forwards:          map[string]string{},
+		Forwards:          forwards,
 		DNS:               []types.Zone{},
 		DNSSearchDomains:  searchDomains(),
 		NAT:               map[string]string{gatewayIP: "127.0.0.1"},

@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsString,
     fs,
@@ -194,6 +194,8 @@ Options:
   --network <nat|vznat>                                     Guest networking mode (default `nat`).
                                                             `nat` uses Vibe's bundled user-mode network stack.
                                                             `vznat` uses Apple's VZNATNetworkDeviceAttachment.
+  --forward HOST_PORT[:GUEST_PORT]                          Forward TCP from 127.0.0.1 on the host to the guest (repeatable; nat only).
+                                                            GUEST_PORT defaults to HOST_PORT.
   --cpus COUNT                                              Number of virtual CPUs (default 2).
   --ram SIZE                                                RAM size (default 2G).
 
@@ -238,8 +240,7 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
     let usernet_helper_path = cache_dir.join("vibe-usernet");
     let prepare_network_backend = |log_dir: Option<&Path>| {
         args.network_mode
-            .prepare(&usernet_helper_path, log_dir)
-            .unwrap()
+            .prepare(&usernet_helper_path, log_dir, &[])
     };
 
     let mise_directory_share =
@@ -397,7 +398,10 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
                 log_to_instance.then_some(instance_dir.as_path()),
                 &login_actions,
                 &directory_shares[..],
-                prepare_network_backend,
+                |log_dir| {
+                    args.network_mode
+                        .prepare(&usernet_helper_path, log_dir, &args.forwards)
+                },
                 args.cpu_count,
                 args.ram_bytes,
             )
@@ -415,6 +419,7 @@ struct CliArgs {
     mounts: Vec<String>,
     login_actions: Vec<LoginAction>,
     network_mode: NetworkMode,
+    forwards: Vec<PortForward>,
     cpu_count: usize,
     ram_bytes: u64,
 }
@@ -538,6 +543,8 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut mounts = Vec::new();
     let mut login_actions = Vec::new();
     let mut network_mode = NetworkMode::Nat;
+    let mut forwards = Vec::new();
+    let mut forward_host_ports = HashSet::new();
     let mut cpu_count = DEFAULT_CPU_COUNT;
     let mut ram_bytes = DEFAULT_RAM_BYTES;
 
@@ -578,6 +585,14 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
                 let value = os_to_string(parser.value()?, "--network")?;
                 network_mode = NetworkMode::parse(&value)?;
             }
+            Long("forward") => {
+                let value = os_to_string(parser.value()?, "--forward")?;
+                let forward = PortForward::parse(&value)?;
+                if !forward_host_ports.insert(forward.host) {
+                    return Err(format!("Duplicate --forward host port: {}", forward.host).into());
+                }
+                forwards.push(forward);
+            }
             Long("script") => {
                 let path = os_to_string(parser.value()?, "--script")?;
                 let content = fs::read_to_string(&path)
@@ -613,6 +628,15 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
         }
     }
 
+    if !forwards.is_empty() {
+        if matches!(&command, Some(CliCommand::Provision { .. })) {
+            return Err("--forward cannot be used with provision".into());
+        }
+        if network_mode != NetworkMode::Nat {
+            return Err("--forward requires --network nat".into());
+        }
+    }
+
     Ok(CliArgs {
         command: match command {
             Some(command) => command,
@@ -625,6 +649,7 @@ fn parse_cli() -> Result<CliArgs, Box<dyn std::error::Error>> {
         mounts,
         login_actions,
         network_mode,
+        forwards,
         cpu_count,
         ram_bytes,
     })
@@ -899,7 +924,9 @@ fn ensure_default_image(
     base_compressed: &Path,
     default_raw: &Path,
     directory_shares: &[DirectoryShare],
-    prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
+    prepare_network_backend: impl Fn(
+        Option<&Path>,
+    ) -> Result<PreparedNetworkBackend, Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if default_raw.exists() {
         return Ok(());
@@ -939,7 +966,9 @@ fn provision_image(
     replace: bool,
     extra_scripts: &[ProvisionScript],
     directory_shares: &[DirectoryShare],
-    prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
+    prepare_network_backend: impl Fn(
+        Option<&Path>,
+    ) -> Result<PreparedNetworkBackend, Box<dyn std::error::Error>>,
     cpu_count: usize,
     ram_bytes: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1524,14 +1553,16 @@ fn run_vm(
     network_log_dir: Option<&Path>,
     login_actions: &[LoginAction],
     directory_shares: &[DirectoryShare],
-    prepare_network_backend: impl Fn(Option<&Path>) -> PreparedNetworkBackend,
+    prepare_network_backend: impl Fn(
+        Option<&Path>,
+    ) -> Result<PreparedNetworkBackend, Box<dyn std::error::Error>>,
     cpu_count: usize,
     ram_bytes: u64,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (vm_reads_from, we_write_to) = create_pipe();
     let (we_read_from, vm_writes_to) = create_pipe();
     let (resize_reads_from, we_write_resize_to) = create_pipe();
-    let mut prepared_network_backend = prepare_network_backend(network_log_dir);
+    let mut prepared_network_backend = prepare_network_backend(network_log_dir)?;
     let config = create_vm_configuration(
         disk_path,
         directory_shares,

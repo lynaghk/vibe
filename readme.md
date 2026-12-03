@@ -129,6 +129,8 @@ Options:
   --network <nat|vznat>                                     Guest networking mode (default `nat`).
                                                             `nat` uses Vibe's bundled user-mode network stack.
                                                             `vznat` uses Apple's VZNATNetworkDeviceAttachment.
+  --forward HOST_PORT[:GUEST_PORT]                          Forward TCP from 127.0.0.1 on the host to the guest (repeatable; nat only).
+                                                            GUEST_PORT defaults to HOST_PORT.
   --cpus COUNT                                              Number of virtual CPUs (default 2).
   --ram SIZE                                                RAM size (default 2G).
 
@@ -150,9 +152,8 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
 
 ## Other notes
 
-- Vibe VMs can reach the host at `192.168.5.2`.
-  The host cannot reach the Vibe VMs, nor can VMs reach each other.
-  DNS is handled by the host resolver, so VMs get VPN and split-DNS compatibility.
+- Vibe VMs can reach the host at `192.168.5.2`
+  With `nat`, DNS is handled by the host resolver, so VMs get VPN and split-DNS compatibility.
 
 - This networking is based on a bundled gVisor/Lima-style user-mode network helper process, `vibe-usernet`, which is spawned automatically when you run `vibe`.
   I ended up with this solution because Apple's [VZNATNetworkDeviceAttachment](https://developer.apple.com/documentation/virtualization/vznatnetworkdeviceattachment) lost packets and VMs got wrecked whenever host networking changed (e.g., switching between wifi/ethernet/VPN). [VZBridgedNetworkDeviceAttachment](https://developer.apple.com/documentation/virtualization/vzbridgednetworkdeviceattachment) requires kowtowing to acquire the restricted [com.apple.vm.networking](https://developer.apple.com/documentation/BundleResources/Entitlements/com.apple.vm.networking) entitlement, which I'm not interested in doing.
@@ -224,7 +225,6 @@ Sorry excellent Apple programmers and hardware designers, I hope your management
 I wrote this software for myself, and I'm open to pull requests and otherwise collaborating on features that I'd personally use:
 
 - resizing disk images
-- forwarding ports from the host to a guest
 - running `vibe` against a disk image that's already running should connect to the already-running VM
   - the VM shouldn't shutdown until all host terminals have logged out
 - if not the above, at least a check and throw a nice error message when you try to start a VM that's already running

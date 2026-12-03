@@ -4,6 +4,7 @@
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read},
+    num::NonZeroU16,
     os::{
         fd::{AsRawFd, OwnedFd, RawFd},
         unix::{fs::PermissionsExt, net::UnixDatagram, process::CommandExt},
@@ -26,6 +27,31 @@ pub const USERNET_MAC_ADDRESS: &str = "5a:94:ef:e4:0c:df";
 pub enum NetworkMode {
     Nat,
     VzNat,
+}
+
+pub struct PortForward {
+    pub host: NonZeroU16,
+    guest: NonZeroU16,
+}
+
+impl PortForward {
+    pub fn parse(value: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        fn parse_ports(value: &str) -> Option<PortForward> {
+            let (host, guest) = match value.split_once(':') {
+                Some((host, guest)) => (host.parse().ok()?, guest.parse().ok()?),
+                None => {
+                    let port = value.parse().ok()?;
+                    (port, port)
+                }
+            };
+            Some(PortForward { host, guest })
+        }
+
+        parse_ports(value).ok_or_else(|| {
+            format!("Invalid --forward {value:?}; expected PORT or HOST_PORT:GUEST_PORT (1-65535)")
+                .into()
+        })
+    }
 }
 
 pub enum PreparedNetworkBackend {
@@ -52,6 +78,7 @@ impl NetworkMode {
         &self,
         usernet_helper_path: &Path,
         log_path: Option<&Path>,
+        forwards: &[PortForward],
     ) -> Result<PreparedNetworkBackend, Box<dyn std::error::Error>> {
         match self {
             NetworkMode::VzNat => Ok(PreparedNetworkBackend::VzNat),
@@ -69,6 +96,12 @@ impl NetworkMode {
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
+
+                for forward in forwards {
+                    command
+                        .arg("--forward")
+                        .arg(format!("{}:{}", forward.host, forward.guest));
+                }
 
                 let (vm_socket_fd, helper_socket_fd) = create_datagram_pair();
                 let helper_raw_fd = helper_socket_fd.as_raw_fd();
