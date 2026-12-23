@@ -383,9 +383,6 @@ Provisioning creates a new named image by running (built-in) scripts. Options:
 
             login_actions.extend(env_login_actions(&args.env));
 
-            // Enable bash history
-            login_actions.push(Send(" export HISTFILE=/root/.bash_history".to_string()));
-
             if let Some(motd_action) = motd_login_action(&directory_shares) {
                 login_actions.push(motd_action);
             }
@@ -1015,7 +1012,8 @@ fn provision_image(
         .chain(extra_scripts.iter())
         .collect();
 
-        let mut login_actions = Vec::new();
+        //@ The base image may lack the history settings from `provisioning/base.sh`.
+        let mut login_actions = vec![Send(" unset HISTFILE".to_string())];
 
         let script_names = scripts
             .iter()
@@ -1639,18 +1637,12 @@ fn run_vm(
             text: "~#".to_string(),
             timeout: LOGIN_EXPECT_TIMEOUT,
         },
-        // Temporarily disable bash history and set commands starting with space to be ignored
-        Send(" export HISTCONTROL=ignorespace".to_string()),
-        Send(" unset HISTFILE".to_string()),
-        // Our terminal is connected via /dev/hvc0 which Debian apparently keeps barebones.
-        // We want sane terminal defaults like icrnl (translating carriage returns into newlines)
-        Send(" stty -F /dev/hvc0 sane".to_string()),
-        // In background, continuously read host terminal resizes sent over hvc1 and update hvc0.
-        Send({
-            // sorry for this nonsense, the string is so long it angers rustfmt =(
-            const S: &str = " sh -c '(while IFS=\" \" read -r rows cols; do stty -F /dev/hvc0 rows \"$rows\" cols \"$cols\"; done) < /dev/hvc1 >/dev/null 2>&1 &'";
-            S.to_string()
-        }),
+        //@ Debian keeps the console barebones; use sane defaults, e.g., translate carriage returns into newlines.
+        Send(" stty sane".to_string()),
+        Send(format!(
+            " bash <<'VIBE_GUEST_EOF'\n{}VIBE_GUEST_EOF",
+            include_str!("guest.sh")
+        )),
     ];
 
     if !directory_shares.is_empty() {
