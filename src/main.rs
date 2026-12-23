@@ -30,7 +30,9 @@ use objc2::{AnyThread, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::*;
 use objc2_virtualization::*;
 
+mod memory;
 mod networking;
+use memory::MemoryReclaimer;
 use networking::*;
 const DEBIAN_COMPRESSED_DISK_URL: &str = "https://cloud.debian.org/images/cloud/trixie/20260112-2355/debian-13-nocloud-arm64-20260112-2355.tar.xz";
 const DEBIAN_COMPRESSED_SHA: &str = "6ab9be9e6834adc975268367f2f0235251671184345c34ee13031749fdfbf66fe4c3aafd949a2d98550426090e9ac645e79009c51eb0eefc984c15786570bb38";
@@ -1294,6 +1296,7 @@ fn create_vm_configuration(
     vm_reads_from_fd: OwnedFd,
     vm_writes_to_fd: OwnedFd,
     resize_reads_from_fd: OwnedFd,
+    memory_fd: OwnedFd,
     cpu_count: usize,
     ram_bytes: u64,
 ) -> Result<Retained<VZVirtualMachineConfiguration>, Box<dyn std::error::Error>> {
@@ -1345,6 +1348,10 @@ fn create_vm_configuration(
 
         config.setEntropyDevices(&NSArray::from_retained_slice(&[Retained::into_super(
             VZVirtioEntropyDeviceConfiguration::new(),
+        )]));
+
+        config.setMemoryBalloonDevices(&NSArray::from_retained_slice(&[Retained::into_super(
+            VZVirtioTraditionalMemoryBalloonDeviceConfiguration::new(),
         )]));
 
         ////////////////////////////
@@ -1447,9 +1454,29 @@ fn create_vm_configuration(
             let resize_port = VZVirtioConsoleDeviceSerialPortConfiguration::new();
             resize_port.setAttachment(Some(&resize_attach));
 
+            let memory_read_handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
+                NSFileHandle::alloc(),
+                memory_fd.try_clone()?.into_raw_fd(),
+                true,
+            );
+            let memory_write_handle = NSFileHandle::initWithFileDescriptor_closeOnDealloc(
+                NSFileHandle::alloc(),
+                memory_fd.into_raw_fd(),
+                true,
+            );
+            let memory_attach =
+                VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(
+                    VZFileHandleSerialPortAttachment::alloc(),
+                    Some(&memory_read_handle),
+                    Some(&memory_write_handle),
+                );
+            let memory_port = VZVirtioConsoleDeviceSerialPortConfiguration::new();
+            memory_port.setAttachment(Some(&memory_attach));
+
             let serial_ports: Retained<NSArray<_>> = NSArray::from_retained_slice(&[
                 Retained::into_super(serial_port),
                 Retained::into_super(resize_port),
+                Retained::into_super(memory_port),
             ]);
 
             config.setSerialPorts(&serial_ports);
@@ -1560,6 +1587,7 @@ fn run_vm(
     let (vm_reads_from, we_write_to) = create_pipe();
     let (we_read_from, vm_writes_to) = create_pipe();
     let (resize_reads_from, we_write_resize_to) = create_pipe();
+    let (our_memory_fd, vm_memory_fd) = create_pipe();
     let mut prepared_network_backend = prepare_network_backend(network_log_dir)?;
     let config = create_vm_configuration(
         disk_path,
@@ -1568,6 +1596,7 @@ fn run_vm(
         vm_reads_from,
         vm_writes_to,
         resize_reads_from,
+        vm_memory_fd,
         cpu_count,
         ram_bytes,
     )?;
@@ -1671,6 +1700,7 @@ fn run_vm(
         vm_output_tx,
     );
 
+    let mut memory_reclaimer = MemoryReclaimer::new(ram_bytes, our_memory_fd.into())?;
     let mut last_state = None;
     let mut exit_result = Ok(());
     let request_stop = || unsafe {
@@ -1690,6 +1720,8 @@ fn run_vm(
                 &NSDate::dateWithTimeIntervalSinceNow(0.2),
             )
         };
+
+        memory_reclaimer.tick(&vm);
 
         let state = unsafe { vm.state() };
         if last_state != Some(state) {
