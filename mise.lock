@@ -33,7 +33,7 @@ checksum = "sha256:20d2ceafb4ed41b96b879010927b28bc92a5be57a7c1801ce365a9ca51d32
 url = "https://dl.google.com/go/go1.26.3.windows-amd64.zip"
 
 [[tools.rust]]
-version = "1.96.0"
+version = "1.101.0"
 backend = "core:rust"
 
 [tools.rust.options]

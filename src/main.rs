@@ -942,7 +942,7 @@ fn ensure_default_image(
 
     println!("Provisioning default VM with:");
     for s in &default_provisioning_scripts {
-        println!("  @{}", &s.name);
+        println!("  @{}", s.name);
     }
     println!("If you want a lighter default image, see `vibe provision`");
 
